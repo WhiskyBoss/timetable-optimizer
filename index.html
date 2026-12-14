@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>列車時刻表最佳化 Timetable Optimizer — PESP 週期事件排程</title>
+<style>
+:root{--bg:#0d1117;--panel:#161c26;--panel2:#1c2432;--ink:#e8edf5;--mut:#93a1b5;--acc:#f0a832;--acc2:#3e8ef7;--ok:#3fb68b;--bad:#e5484d;--line:#2a3446}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;line-height:1.55}
+header{padding:20px 16px 8px;max-width:1180px;margin:0 auto}
+h1{font-size:1.45rem;margin:0 0 4px}
+h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);font-size:.9rem;margin:0}
+main{max-width:1180px;margin:0 auto;padding:12px 16px 24px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:330px 1fr}.wide{grid-column:1/-1}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.panel h2{font-size:1.02rem;margin:0 0 10px;color:var(--acc)}
+.ctl{margin:12px 0}
+.ctl label{display:flex;justify-content:space-between;font-size:.88rem;color:var(--mut);margin-bottom:4px}
+.ctl label b{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+select{width:100%;padding:9px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line);font-size:.95rem}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+button{flex:1;min-width:120px;padding:11px 10px;border:0;border-radius:10px;background:var(--acc);color:#1a1206;font-weight:700;font-size:.95rem;cursor:pointer}
+button.ghost{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+button:active{transform:translateY(1px)}
+canvas{width:100%;height:auto;display:block;background:#0a0e14;border:1px solid var(--line);border-radius:10px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat .k{font-size:.76rem;color:var(--mut)}
+.stat .v{font-size:1.22rem;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .u{font-size:.76rem;color:var(--mut);font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:.86rem;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--mut);font-weight:600}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.note{font-size:.83rem;color:var(--mut)}
+.eq{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:.9rem;overflow-x:auto;white-space:nowrap}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 30px;color:var(--mut);font-size:.8rem}
+.badge{display:inline-block;padding:1px 9px;border-radius:99px;font-size:.78rem;font-weight:700}
+.badge.ok{background:rgba(63,182,139,.18);color:var(--ok)}
+.badge.bad{background:rgba(229,72,77,.18);color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+<h1>列車時刻表最佳化 <span class="en">Timetable Optimizer</span></h1>
+<p class="sub">週期事件排程問題（Periodic Event Scheduling Problem, PESP）：在週期 T 內為每班列車的到／發事件指定時刻 π，使所有運轉、停站、轉乘與班距（headway）約束同時成立，並最小化旅客轉乘等待。</p>
+</header>
+<main>
+<section class="panel">
+<h2>⚙️ 模型參數</h2>
+<div class="ctl"><label>時刻表週期 T <b id="vT">60 分</b></label>
+<select id="inT"><option value="60" selected>60 分鐘（每小時一班）</option><option value="30">30 分鐘（每半小時一班）</option><option value="20">20 分鐘（尖峰加密）</option></select></div>
+<div class="ctl"><label>轉乘旅客權重 <b id="vW">10</b></label>
+<input type="range" id="inW" min="1" max="30" step="1" value="10"></div>
+<div class="ctl"><label>共用區間最小班距 headway <b id="vH">2.5 分</b></label>
+<input type="range" id="inH" min="1" max="6" step="0.5" value="2.5"></div>
+<div class="ctl"><label>轉乘站最長停站（脈衝式會合） <b id="vD">9 分</b></label>
+<input type="range" id="inD" min="3" max="14" step="1" value="9"></div>
+<div class="ctl"><label>轉乘等待上限 <b id="vU">18 分</b></label>
+<input type="range" id="inU" min="8" max="28" step="1" value="18"></div>
+<div class="ctl"><label>隨機重啟次數（生成樹／偏移量） <b id="vI">6</b></label>
+<input type="range" id="inI" min="1" max="16" step="1" value="6"></div>
+<div class="btns">
+<button id="btnSolve">▶ 求解最佳化</button>
+<button id="btnNaive" class="ghost">與未最佳化比較</button>
+</div>
+<p class="note">路網：紅線 A、藍線 B、綠線 C 各 5 站，於「中央」「機場」「港灣」三站交會轉乘；A／B 共用中央站東行區間、A／C 共用機場站區間，發車須保持最小班距。求解器：生成樹化約＋整數週期偏移量（cycle offset）局部搜尋，每組偏移量以兩階段單體法（simplex）精確求解 LP——即實務上 PESP 的標準解法架構。</p>
+<div class="eq">l<sub>ij</sub> ≤ (π<sub>j</sub> − π<sub>i</sub>) mod T ≤ u<sub>ij</sub>，　min Σ w<sub>ij</sub>·(x<sub>ij</sub> − l<sub>ij</sub>)</div>
+</section>
+
+<section class="panel">
+<h2>🕐 時間–距離圖（運行圖）</h2>
+<div class="ctl" style="max-width:260px"><label>顯示路線</label>
+<select id="inLine"><option value="A" selected>紅線 A</option><option value="B">藍線 B</option><option value="C">綠線 C</option></select></div>
+<canvas id="cvString" width="920" height="430"></canvas>
+<div class="stats">
+<div class="stat"><div class="k">目標函數（加權鬆弛）</div><div class="v" id="stObj">—</div></div>
+<div class="stat"><div class="k">平均轉乘等待</div><div class="v" id="stAvg">—</div></div>
+<div class="stat"><div class="k">最長轉乘等待</div><div class="v" id="stMax">—</div></div>
+<div class="stat"><div class="k">約束違規總量</div><div class="v" id="stViol">—</div></div>
+<div class="stat"><div class="k">最小班距餘裕</div><div class="v" id="stHead">—</div></div>
+<div class="stat"><div class="k">可行性</div><div class="v" id="stFeas">—</div></div>
+</div>
+</section>
+
+<section class="panel">
+<h2>📉 偏移量搜尋收斂曲線</h2>
+<canvas id="cvConv" width="920" height="300"></canvas>
+<p class="note" id="convNote">縱軸：LP 目標值（不可行時為 phase-1 違規量×50，對數尺度）。多次隨機重啟取最佳解。</p>
+</section>
+
+<section class="panel">
+<h2>🔀 轉乘等待明細</h2>
+<div style="overflow-x:auto"><table id="tblTransfer"><thead><tr><th>轉乘站</th><th>方向</th><th>到達</th><th>發車</th><th>等待</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section class="panel wide">
+<h2>🗓️ 週期時刻表（每週期重複，時刻為週期內分鐘）</h2>
+<div style="overflow-x:auto"><table id="tblTT"><thead><tr><th>路線／方向</th><th colspan="5">各站發車時刻（終點站為到達）</th></tr></thead><tbody></tbody></table></div>
+<p class="note">PESP 是荷蘭、瑞士等國週期時刻表（clock-face timetable）的數學核心：所有班次以固定週期重複，轉乘站採「脈衝式會合」（各線列車同時進站、交換旅客後同時發車），使每個週期的轉乘等待都一樣短。真實路網規模可達數萬事件，須以整數規劃求解；本頁以「偏移量局部搜尋＋LP」求解教學規模實例，所得解經逐弧驗證全部約束成立。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途之教學模型。路網、站名、運轉時分與旅客權重皆為示意數據，PESP 約束與求解為簡化近似，不代表任何實際鐵路營運單位之時刻表或排程結果，亦不構成營運建議。</p>
+</footer>
+<script>
+'use strict';
+/* ============ PESP core ============ */
+function createRng(seed){let s=(seed>>>0)||1;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function modT(x,T){return ((x%T)+T)%T;}
+function tension(arc,pi,T){return modT(pi[arc.to]-pi[arc.from],T);}
+function arcViolation(arc,pi,T){const x=tension(arc,pi,T);return Math.max(arc.l-x,0)+Math.max(x-arc.u,0);}
+function evaluate(instance,pi){
+  const T=instance.T;let objective=0,violation=0;
+  const tensions=instance.arcs.map(a=>{const x=tension(a,pi,T);
+    objective+=(a.w||0)*(x-a.l);
+    violation+=Math.max(a.l-x,0)+Math.max(x-a.u,0);
+    return x;});
+  return {objective,violation,tensions,feasible:violation<1e-9};
+}
+function checkConstraints(instance,pi){
+  const T=instance.T,bad=[];
+  instance.arcs.forEach((a,i)=>{const x=tension(a,pi,T);
+    if(x<a.l-1e-9||x>a.u+1e-9)bad.push({arc:i,type:a.type,label:a.label,tension:x,l:a.l,u:a.u});});
+  return {feasible:bad.length===0,violations:bad};
+}
+const PENALTY=500;
+function costOf(instance,pi){ // allocation-free hot path for annealing
+  const T=instance.T,arcs=instance.arcs;let obj=0,viol=0;
+  for(let i=0;i<arcs.length;i++){const a=arcs[i];
+    let x=(pi[a.to]-pi[a.from])%T;if(x<0)x+=T;
+    obj+=(a.w||0)*(x-a.l);
+    if(x<a.l)viol+=a.l-x;else if(x>a.u)viol+=x-a.u;}
+  return obj+PENALTY*viol;
+}
+/* Two-phase simplex LP solver: min c.x subject to A[i].x <= b[i], x >= 0.
+   Returns {feasible, objective, x} or {feasible:false, phase1, x} where x
+   is the phase-1 optimum (minimum total constraint violation). */
+function solveLP(c,Ain,bin){
+  const m=Ain.length,n=c.length;
+  const rows=[];let nVar=n;const basis=new Array(m);const art=[];
+  for(let i=0;i<m;i++){
+    let a=Ain[i],b=bin[i],sense=0; // 0: a.x<=b, 1: a.x>=b (after flip)
+    if(b<0){a=a.map(v=>-v);b=-b;sense=1;}
+    rows.push({a,b,sense});
+  }
+  const colOf=rows.map(r=>{
+    if(r.sense===0)return{s:nVar++,a:-1};
+    const s=nVar++,ar=nVar++;art.push(ar);return{s,a:ar};
+  });
+  const N=nVar;
+  const T=Array.from({length:m+1},()=>new Float64Array(N+1));
+  rows.forEach((r,i)=>{
+    for(let j=0;j<n;j++)T[i+1][j]=r.a[j];
+    if(r.sense===0){T[i+1][colOf[i].s]=1;basis[i]=colOf[i].s;}
+    else{T[i+1][colOf[i].s]=-1;T[i+1][colOf[i].a]=1;basis[i]=colOf[i].a;}
+    T[i+1][N]=r.b;
+  });
+  function pivot(pr,pc){
+    const piv=T[pr][pc],row=T[pr];
+    for(let j=0;j<=N;j++)row[j]/=piv;
+    for(let i=0;i<=m;i++){if(i===pr)continue;const f=T[i][pc];
+      if(f!==0){const ri=T[i];for(let j=0;j<=N;j++)ri[j]-=f*row[j];}}
+    basis[pr-1]=pc;
+  }
+  function runPhase(cost,allowArt){
+    for(let j=0;j<=N;j++)T[0][j]=j<N?cost[j]:0;
+    for(let i=0;i<m;i++){const cb=cost[basis[i]]||0;
+      if(cb!==0)for(let j=0;j<=N;j++)T[0][j]-=cb*T[i+1][j];}
+    let iter=0;
+    while(iter++<20000){
+      let pc=-1,best=-1e-10;
+      for(let j=0;j<N;j++){
+        if(!allowArt&&art.indexOf(j)>=0)continue;
+        if(T[0][j]<best){best=T[0][j];pc=j;}
+      }
+      if(pc<0)break;
+      let pr=-1,bestRatio=Infinity;
+      for(let i=0;i<m;i++){const a=T[i+1][pc];
+        if(a>1e-11){const ratio=T[i+1][N]/a;
+          if(ratio<bestRatio-1e-12){bestRatio=ratio;pr=i+1;}}}
+      if(pr<0)return{unbounded:true,value:-T[0][N]};
+      pivot(pr,pc);
+    }
+    return{value:-T[0][N]};
+  }
+  function extractX(){
+    const x=new Float64Array(n);
+    for(let i=0;i<m;i++)if(basis[i]<n)x[basis[i]]=Math.max(0,T[i+1][N]);
+    return x;
+  }
+  if(art.length){
+    const c1=new Float64Array(N);art.forEach(j=>{c1[j]=1;});
+    const r1=runPhase(c1,true);
+    if(r1.value>1e-7)return{feasible:false,phase1:r1.value,x:extractX()};
+    for(let i=0;i<m;i++)if(art.indexOf(basis[i])>=0){
+      let pc=-1;
+      for(let j=0;j<N;j++)if(art.indexOf(j)<0&&Math.abs(T[i+1][j])>1e-9){pc=j;break;}
+      if(pc>=0)pivot(i+1,pc);
+    }
+  }
+  const c2=new Float64Array(N);
+  for(let j=0;j<n;j++)c2[j]=c[j];
+  const r2=runPhase(c2,false);
+  if(r2.unbounded)return{feasible:false,phase1:0,unbounded:true,x:extractX()};
+  return{feasible:true,objective:r2.value,x:extractX()};
+}
+
+/* PESP solver, the way periodic timetabling is solved in practice:
+   pick a spanning tree of the event graph; tree-arc tensions are continuous
+   variables, each non-tree arc then has tension = (signed path sum of tree
+   tensions) + k*T for an integer cycle offset k. For fixed offsets the
+   problem is an LP, solved exactly by simplex above; the offsets are
+   optimized by multi-start local search (single-offset flips), scored by
+   LP objective when feasible and by phase-1 infeasibility otherwise. */
+function solvePESP(instance,opts){
+  opts=opts||{};
+  const T=instance.T,n=instance.events.length,arcs=instance.arcs;
+  const restarts=opts.restarts||6;
+  const rng=createRng(opts.seed==null?42:opts.seed);
+  const prio={run:0,dwell:0,turnaround:1,transfer:2,headway:3};
+  let best=null;const history=[];
+  for(let r=0;r<restarts;r++){
+    // spanning forest (restart 0: pure priority; later: jittered priority)
+    const order=arcs.map((a,i)=>i).sort((x,y)=>{
+      const px=(prio[arcs[x].type]==null?2:prio[arcs[x].type])+(r?rng()*1.6:0);
+      const py=(prio[arcs[y].type]==null?2:prio[arcs[y].type])+(r?rng()*1.6:0);
+      return px-py;
+    });
+    const parent=Array.from({length:n},(_,i)=>i);
+    const find=v=>parent[v]===v?v:(parent[v]=find(parent[v]));
+    const tree=[],nonTree=[];
+    for(const i of order){const a=arcs[i],ra=find(a.from),rb=find(a.to);
+      if(ra!==rb){parent[ra]=rb;tree.push(i);}else nonTree.push(i);}
+    const treeIdx=new Map(tree.map((ai,k)=>[ai,k]));
+    const adj=Array.from({length:n},()=>[]);
+    tree.forEach(ai=>{const a=arcs[ai];
+      adj[a.from].push([a.to,ai,1]);adj[a.to].push([a.from,ai,-1]);});
+    function pathVec(from,to){
+      const prev=new Map([[from,null]]);const q=[from];
+      while(q.length){const v=q.shift();if(v===to)break;
+        for(const e of adj[v])if(!prev.has(e[0])){prev.set(e[0],[v,e[1],e[2]]);q.push(e[0]);}}
+      const vec=new Float64Array(tree.length);let v=to;
+      while(v!==from){const p=prev.get(v);vec[treeIdx.get(p[1])]+=p[2];v=p[0];}
+      return vec;
+    }
+    // tension_a = C_a + vec.y + k_a*T, y_i = tree tension_i - l_i in [0,cap_i]
+    const paths=nonTree.map(ai=>{const a=arcs[ai];const vec=pathVec(a.from,a.to);
+      let C=0;tree.forEach((tai,k)=>{C+=vec[k]*arcs[tai].l;});
+      return{ai,vec,C};});
+    const caps=tree.map(ai=>arcs[ai].u-arcs[ai].l);
+    const cBase=new Float64Array(tree.length);
+    tree.forEach((ai,k)=>{cBase[k]+=arcs[ai].w||0;});
+    paths.forEach(p=>{const w=arcs[p.ai].w||0;
+      for(let k=0;k<tree.length;k++)cBase[k]+=w*p.vec[k];});
+    const capRows=tree.map((ai,k)=>{const row=new Float64Array(tree.length);row[k]=1;return row;});
+    function evalK(kvec){
+      const rows=capRows.slice(),rhs=caps.slice();let constObj=0;
+      paths.forEach((p,pi)=>{const a=arcs[p.ai];
+        rows.push(p.vec);rhs.push(a.u-p.C-kvec[pi]*T);
+        rows.push(p.vec.map(v=>-v));rhs.push(-(a.l-p.C-kvec[pi]*T));
+        constObj+=(a.w||0)*(p.C+kvec[pi]*T-a.l);});
+      const res=solveLP(cBase,rows,rhs);
+      if(!res.feasible)return{feasible:false,score:1e7+(res.phase1||0)*50,y:res.x};
+      return{feasible:true,score:res.objective+constObj,objective:res.objective+constObj,y:res.x};
+    }
+    // initial offsets: maximize overlap of achievable tension range with [l,u]
+    let kvec=paths.map(p=>{const a=arcs[p.ai];
+      let minS=0,maxS=0;
+      tree.forEach((tai,k)=>{if(p.vec[k]>0)maxS+=p.vec[k]*caps[k];else minS+=p.vec[k]*caps[k];});
+      const midK=Math.round(((a.l+a.u)/2-p.C)/T);
+      let bestK=midK,bestOv=-1,bestDist=Infinity;
+      for(let k=midK-3;k<=midK+3;k++){
+        const ov=Math.max(0,Math.min(p.C+maxS+k*T,a.u)-Math.max(p.C+minS+k*T,a.l));
+        const dist=Math.abs(k-midK);
+        if(ov>bestOv+1e-9||(Math.abs(ov-bestOv)<=1e-9&&dist<bestDist)){
+          bestOv=ov;bestK=k;bestDist=dist;}
+      }
+      if(r&&rng()<0.25)bestK+=rng()<0.5?1:-1;
+      return bestK;
+    });
+    let cur=evalK(kvec);
+    for(let sweep=0;sweep<8;sweep++){
+      let improved=false;
+      for(let i=0;i<kvec.length;i++)for(const d of[1,-1]){
+        const trial=kvec.slice();trial[i]+=d;
+        const res=evalK(trial);
+        if(res.score<cur.score-1e-9){kvec=trial;cur=res;improved=true;}
+      }
+      if(r===0)history.push(cur.score>=1e7?cur.score-1e7:cur.score);
+      if(!improved)break;
+    }
+    // recover event times from tree tensions
+    const pi=new Array(n).fill(null);
+    for(let root=0;root<n;root++){
+      if(pi[root]!==null)continue;
+      pi[root]=0;const stack=[root];
+      while(stack.length){const v=stack.pop();
+        for(const e of adj[v])if(pi[e[0]]===null){
+          const ai=e[1];
+          pi[e[0]]=pi[v]+e[2]*(arcs[ai].l+(cur.y?cur.y[treeIdx.get(ai)]:0));
+          stack.push(e[0]);
+        }}
+    }
+    for(let i=0;i<n;i++)pi[i]=modT(pi[i],T);
+    const ev=evaluate(instance,pi);
+    const cand={pi,objective:ev.objective,violation:ev.violation,feasible:ev.feasible,
+                score:cur.score};
+    if(!best||cand.score<best.score)best=cand;
+    if(best.feasible&&r>=2&&history.length&&best.score<=history[history.length-1])break;
+  }
+  const ev=evaluate(instance,best.pi);
+  return{pi:best.pi,cost:costOf(instance,best.pi),objective:ev.objective,
+         violation:ev.violation,feasible:ev.feasible,tensions:ev.tensions,history};
+}
+
+/* ============ Instance builder ============ */
+const LINES=[
+ {id:'A',name:'紅線 A',color:'#e5484d',stations:['北港','中央','文化','機場','南灣'],run:[4,3,5,4]},
+ {id:'B',name:'藍線 B',color:'#3e8ef7',stations:['西山','中央','大學','港灣','東原'],run:[3,4,3,5]},
+ {id:'C',name:'綠線 C',color:'#30a46c',stations:['松林','河濱','機場','湖畔','港灣'],run:[5,4,3,4]}
+];
+const INTERCHANGES=[
+ {station:'中央',at:{A:1,B:1}},
+ {station:'機場',at:{A:3,C:2}},
+ {station:'港灣',at:{B:3,C:4}}
+];
+function buildInstance(params){
+  params=params||{};
+  const T=params.T||60,tw=params.transferWeight==null?10:params.transferWeight;
+  const headway=params.headway==null?2.5:params.headway;
+  const dwellMaxX=params.dwellMaxX==null?9:params.dwellMaxX;
+  const transferMax=params.transferMax==null?18:params.transferMax;
+  const events=[],arcs=[],index={};
+  const isInter=(line,idx)=>INTERCHANGES.some(x=>x.at[line]===idx);
+  LINES.forEach(L=>{
+    for(let dir=0;dir<2;dir++){
+      const order=dir===0?[0,1,2,3,4]:[4,3,2,1,0];
+      let base=0;
+      order.forEach((si,pos)=>{
+        if(pos>0){const a=L.id+dir+'arr'+si;
+          index[a]=events.length;
+          events.push({id:a,line:L.id,dir,station:si,kind:'arr',group:L.id+dir,base,label:L.name+' '+(dir?'上行':'下行')+' '+L.stations[si]+' 到'});}
+        if(pos<4){const d=L.id+dir+'dep'+si;
+          if(pos>0)base+=1; // nominal dwell for seeding
+          index[d]=events.length;
+          events.push({id:d,line:L.id,dir,station:si,kind:'dep',group:L.id+dir,base,label:L.name+' '+(dir?'上行':'下行')+' '+L.stations[si]+' 發'});
+          const seg=Math.min(si,order[pos+1]);
+          base+=L.run[seg]+0; // nominal running to next station
+        }
+      });
+    }
+    for(let dir=0;dir<2;dir++){
+      const order=dir===0?[0,1,2,3,4]:[4,3,2,1,0];
+      // dwell + running arcs
+      order.forEach((si,pos)=>{
+        if(pos>0&&pos<4)arcs.push({from:index[L.id+dir+'arr'+si],to:index[L.id+dir+'dep'+si],
+          l:0.8,u:isInter(L.id,si)?dwellMaxX:2.5,w:0.02,type:'dwell',
+          label:L.name+' '+L.stations[si]+' 停站'});
+        if(pos<4){const seg=Math.min(si,order[pos+1]);
+          arcs.push({from:index[L.id+dir+'dep'+si],to:index[L.id+dir+'arr'+order[pos+1]],
+            l:L.run[seg],u:L.run[seg]+2.5,w:0.02,type:'run',
+            label:L.name+' '+L.stations[si]+'→'+L.stations[order[pos+1]]+' 運轉'});}
+      });
+      // turnaround at terminus
+      const term=order[4];
+      arcs.push({from:index[L.id+dir+'arr'+term],to:index[L.id+(1-dir)+'dep'+term],
+        l:4,u:25,w:0.01,type:'turnaround',label:L.name+' '+L.stations[term]+' 折返'});
+    }
+  });
+  // transfers (timed, same orientation both ways at each interchange)
+  INTERCHANGES.forEach(x=>{
+    const ids=Object.keys(x.at);
+    for(let dir=0;dir<2;dir++)for(const a of ids)for(const b of ids){
+      if(a===b)continue;
+      const from=index[a+dir+'arr'+x.at[a]],to=index[b+dir+'dep'+x.at[b]];
+      if(from==null||to==null)continue; // terminus has no dep in that direction
+      arcs.push({from,to,l:2.5,u:transferMax,w:tw,type:'transfer',
+        label:x.station+' '+a+'→'+b+' 轉乘（'+(dir?'上行':'下行')+'）',station:x.station,dir,fromLine:a,toLine:b});
+    }
+  });
+  // headway on shared corridors: A/B eastbound+westbound from 中央, A/C from 機場
+  const shared=[['A','B',1,1],['A','C',3,2]];
+  shared.forEach(([a,b,ia,ib])=>{
+    for(let dir=0;dir<2;dir++){
+      const da=index[a+dir+'dep'+ia],db=index[b+dir+'dep'+ib];
+      if(da==null||db==null)continue;
+      arcs.push({from:da,to:db,l:headway,u:T-headway,w:0,type:'headway',
+        label:'共用區間班距 '+a+'/'+b+'（'+(dir?'上行':'下行')+'）'});
+    }
+  });
+  return {T,events,arcs,index,params:{T,transferWeight:tw,headway,dwellMaxX,transferMax}};
+}
+/* Naive baseline: each line-direction propagated at minimum times, offset 0. */
+function naiveSolution(instance){
+  const pi=new Array(instance.events.length).fill(0);
+  instance.events.forEach((e,i)=>{pi[i]=modT(e.base||0,instance.T);});
+  return pi;
+}
+function transferStats(instance,pi){
+  const waits=[];
+  instance.arcs.forEach(a=>{if(a.type==='transfer')waits.push(tension(a,pi,instance.T));});
+  const avg=waits.reduce((s,x)=>s+x,0)/Math.max(1,waits.length);
+  return {waits,avg,max:Math.max.apply(null,waits.concat([0])),count:waits.length};
+}
+function headwayMargin(instance,pi){
+  let m=Infinity;
+  instance.arcs.forEach(a=>{if(a.type==='headway'){const x=tension(a,pi,instance.T);
+    m=Math.min(m,x-a.l,a.u-x);}});
+  return m;
+}
+</script>
+<script>
+'use strict';
+/* ============ UI ============ */
+const $=id=>document.getElementById(id);
+const state={instance:null,solution:null,naive:null,showNaive:false};
+function ctx2d(cv){try{return cv&&cv.getContext?cv.getContext('2d'):null;}catch(e){return null;}}
+function fmtMin(x){const m=Math.floor(x),s=Math.round((x-m)*60);return m+':'+String(s===60?0:s).padStart(2,'0');}
+function readParams(){
+  return {T:+$('inT').value,transferWeight:+$('inW').value,headway:+$('inH').value,
+          dwellMaxX:+$('inD').value,transferMax:+$('inU').value};
+}
+function solve(){
+  const p=readParams();
+  state.instance=buildInstance(p);
+  const naivePi=naiveSolution(state.instance);
+  state.naive={pi:naivePi,...evaluate(state.instance,naivePi)};
+  state.solution=solvePESP(state.instance,{seed:42,restarts:+$('inI').value});
+  state.showNaive=false;
+  render();
+}
+function current(){return state.showNaive?state.naive:state.solution;}
+function render(){
+  const inst=state.instance,cur=current();if(!inst||!cur)return;
+  const ts=transferStats(inst,cur.pi);
+  $('stObj').textContent=cur.objective.toFixed(1);
+  $('stAvg').innerHTML=ts.avg.toFixed(1)+' <span class="u">分</span>';
+  $('stMax').innerHTML=ts.max.toFixed(1)+' <span class="u">分</span>';
+  $('stViol').innerHTML=cur.violation.toFixed(2)+' <span class="u">分</span>';
+  const hm=headwayMargin(inst,cur.pi);
+  $('stHead').innerHTML=(isFinite(hm)?hm.toFixed(1):'—')+' <span class="u">分</span>';
+  $('stFeas').innerHTML=cur.feasible?'<span class="badge ok">✓ 全部約束成立</span>'
+                                     :'<span class="badge bad">✗ 有違規</span>';
+  if(state.showNaive)$('convNote').textContent='目前顯示：未最佳化基準（各線以最短時分、零偏移排點）。目標 '+state.naive.objective.toFixed(1)+'、違規 '+state.naive.violation.toFixed(1)+' 分；最佳化後目標 '+state.solution.objective.toFixed(1)+'、違規 '+state.solution.violation.toFixed(2)+' 分。';
+  else $('convNote').textContent='縱軸：LP 目標值（不可行時為 phase-1 違規量×50，對數尺度）。多次隨機重啟取最佳解。未最佳化基準目標 '+state.naive.objective.toFixed(1)+'（違規 '+state.naive.violation.toFixed(1)+' 分）→ 最佳化 '+state.solution.objective.toFixed(1)+'。';
+  drawString();drawConv();fillTables();
+}
+function drawString(){
+  const cv=$('cvString'),ctx=ctx2d(cv);if(!ctx)return;
+  const inst=state.instance,pi=current().pi,T=inst.T;
+  const lineId=$('inLine').value,L=LINES.find(x=>x.id===lineId);
+  const W=cv.width,H=cv.height,padL=74,padR=18,padT=26,padB=34;
+  ctx.clearRect(0,0,W,H);
+  const X=t=>padL+(t/(2*T))*(W-padL-padR);
+  const Y=i=>padT+(i/4)*(H-padT-padB);
+  ctx.font='13px sans-serif';
+  for(let t=0;t<=2*T;t+=T/6){ctx.strokeStyle=t%T===0?'#33415c':'#1c2432';
+    ctx.beginPath();ctx.moveTo(X(t),padT);ctx.lineTo(X(t),H-padB);ctx.stroke();
+    ctx.fillStyle='#93a1b5';ctx.fillText(fmtMin(t%T),X(t)-12,H-12);}
+  L.stations.forEach((s,i)=>{const inter=INTERCHANGES.some(x=>x.at[lineId]===i);
+    ctx.strokeStyle=inter?'#3a4a68':'#232d40';ctx.beginPath();
+    ctx.moveTo(padL,Y(i));ctx.lineTo(W-padR,Y(i));ctx.stroke();
+    ctx.fillStyle=inter?'#f0a832':'#c7d2e2';
+    ctx.fillText(s+(inter?' ⇄':''),10,Y(i)+4);});
+  ctx.fillStyle='#93a1b5';ctx.fillText('時刻（兩週期）→',W-150,16);
+  for(let dir=0;dir<2;dir++){
+    const order=dir===0?[0,1,2,3,4]:[4,3,2,1,0];
+    for(let rep=-1;rep<2;rep++){
+      // unwrap event times monotonically from origin departure
+      let t=pi[inst.index[lineId+dir+'dep'+order[0]]]+rep*T;
+      const pts=[[t,order[0]]];
+      order.forEach((si,pos)=>{
+        if(pos===0)return;
+        const prev=order[pos-1];
+        const runArc=inst.arcs.find(a=>a.type==='run'&&a.from===inst.index[lineId+dir+'dep'+prev]);
+        t+=runArc?tension(runArc,pi,T):L.run[Math.min(si,prev)];
+        pts.push([t,si]);
+        if(pos<4){const dwellArc=inst.arcs.find(a=>a.type==='dwell'&&a.from===inst.index[lineId+dir+'arr'+si]);
+          t+=dwellArc?tension(dwellArc,pi,T):1;pts.push([t,si]);}
+      });
+      ctx.strokeStyle=L.color;ctx.lineWidth=dir===0?2.6:1.8;
+      ctx.setLineDash(dir===0?[]:[6,4]);ctx.beginPath();
+      pts.forEach(([tt,si],k)=>{const x=X(tt),y=Y(si);k===0?ctx.moveTo(x,y):ctx.lineTo(x,y);});
+      ctx.stroke();ctx.setLineDash([]);
+      pts.forEach(([tt,si])=>{ctx.fillStyle=L.color;ctx.beginPath();
+        ctx.arc(X(tt),Y(si),3,0,7);ctx.fill();});
+    }
+  }
+  ctx.lineWidth=1;
+}
+function drawConv(){
+  const cv=$('cvConv'),ctx=ctx2d(cv);if(!ctx)return;
+  const h=state.solution.history;if(!h||h.length<2)return;
+  const W=cv.width,H=cv.height,pad=44;
+  ctx.clearRect(0,0,W,H);
+  const lo=Math.log10(Math.max(1,Math.min.apply(null,h))),hi=Math.log10(Math.max.apply(null,h));
+  const X=i=>pad+(i/(h.length-1))*(W-pad-16);
+  const Y=v=>14+(1-(Math.log10(Math.max(1,v))-lo)/Math.max(0.001,hi-lo))*(H-48);
+  ctx.strokeStyle='#2a3446';ctx.strokeRect(pad,14,W-pad-16,H-48);
+  ctx.beginPath();h.forEach((v,i)=>{i===0?ctx.moveTo(X(i),Y(v)):ctx.lineTo(X(i),Y(v));});
+  ctx.strokeStyle='#f0a832';ctx.lineWidth=2.2;ctx.stroke();ctx.lineWidth=1;
+  ctx.fillStyle='#93a1b5';ctx.font='12px sans-serif';
+  ctx.fillText('起始 '+h[0].toFixed(0),pad+4,28);
+  ctx.fillText('最佳 '+h[h.length-1].toFixed(1),W-130,H-16);
+  ctx.fillText('迭代 →',W-70,28);
+}
+function fillTables(){
+  const inst=state.instance,pi=current().pi;
+  const tb=$('tblTransfer').querySelector('tbody');tb.innerHTML='';
+  inst.arcs.forEach(a=>{if(a.type!=='transfer')return;
+    const wait=tension(a,pi,inst.T);
+    const tr=document.createElement('tr');
+    tr.innerHTML='<td>'+a.station+'</td><td><span class="dot" style="background:'+
+      LINES.find(l=>l.id===a.fromLine).color+'"></span>'+a.fromLine+' → <span class="dot" style="background:'+
+      LINES.find(l=>l.id===a.toLine).color+'"></span>'+a.toLine+'（'+(a.dir?'上行':'下行')+'）</td><td>'+
+      fmtMin(pi[a.from])+'</td><td>'+fmtMin(pi[a.to])+'</td><td><b>'+wait.toFixed(1)+' 分</b></td>';
+    tb.appendChild(tr);});
+  const tt=$('tblTT').querySelector('tbody');tt.innerHTML='';
+  LINES.forEach(L=>{for(let dir=0;dir<2;dir++){
+    const order=dir===0?[0,1,2,3,4]:[4,3,2,1,0];
+    const tr=document.createElement('tr');
+    let cells='<td><span class="dot" style="background:'+L.color+'"></span>'+L.name+' '+(dir?'上行':'下行')+'</td>';
+    order.forEach((si,pos)=>{
+      const key=L.id+dir+(pos<4?'dep':'arr')+si;
+      cells+='<td>'+L.stations[si]+' '+fmtMin(pi[inst.index[key]])+'</td>';});
+    tr.innerHTML=cells;tt.appendChild(tr);}});
+}
+function syncLabels(){
+  $('vT').textContent=$('inT').value+' 分';
+  $('vW').textContent=$('inW').value;
+  $('vH').textContent=(+$('inH').value).toFixed(1)+' 分';
+  $('vD').textContent=$('inD').value+' 分';
+  $('vU').textContent=$('inU').value+' 分';
+  $('vI').textContent=$('inI').value;
+}
+['inT','inW','inH','inD','inU','inI'].forEach(id=>$(id).addEventListener('input',syncLabels));
+$('inLine').addEventListener('change',drawString);
+$('btnSolve').addEventListener('click',solve);
+$('btnNaive').addEventListener('click',()=>{state.showNaive=!state.showNaive;render();});
+syncLabels();solve();
+window.__app={createRng,modT,tension,evaluate,checkConstraints,costOf,solvePESP,solveLP,
+  buildInstance,naiveSolution,transferStats,headwayMargin,LINES,INTERCHANGES,state,PENALTY};
+</script>
+</body>
+</html>
